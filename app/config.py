@@ -1,4 +1,10 @@
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Settings are read when the class below is defined, so .env must load first.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 
 class Settings:
@@ -7,6 +13,13 @@ class Settings:
 
     # provider: local | openai | grok | gemini
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "local").lower()
+
+    # Reply length limit for hosted / OpenAI-compatible providers
+    MAX_OUTPUT_TOKENS = int(os.getenv("MAX_OUTPUT_TOKENS", "2048"))
+
+    # Most text taken from attached files per request. Keep it within the model's
+    # context window: Ollama's default is 4096 tokens and it silently drops the rest.
+    MAX_ATTACHMENT_CHARS = int(os.getenv("MAX_ATTACHMENT_CHARS", "8000"))
 
     # Local model settings
     LOCAL_MODEL_NAME = os.getenv("LOCAL_MODEL_NAME", "google/flan-t5-base")

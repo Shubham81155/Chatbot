@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from app.config import settings
@@ -75,6 +76,26 @@ class LLMService:
             return self._chat_openai(message, history)
         return self._chat_local(message, history)
 
+    def stream(self, message: str, history: list[dict[str, str]]) -> Iterator[dict[str, Any]]:
+        """Yield delta events as text arrives, then one done event."""
+        if self.provider == "local":
+            # The local pipeline only returns finished text.
+            yield {"type": "delta", "text": self._chat_local(message, history)}
+            yield {"type": "done", "truncated": False}
+            return
+
+        truncated = False
+        with self._create_completion(message, history, stream=True) as chunks:
+            for chunk in chunks:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                if choice.delta and choice.delta.content:
+                    yield {"type": "delta", "text": choice.delta.content}
+                if choice.finish_reason == "length":
+                    truncated = True
+        yield {"type": "done", "truncated": truncated}
+
     def _chat_local(self, message: str, history: list[dict[str, str]]) -> str:
         if self._local_pipeline is None:
             raise RuntimeError("Local model pipeline is not initialized")
@@ -95,6 +116,12 @@ class LLMService:
         return text or "I could not generate a response."
 
     def _chat_openai(self, message: str, history: list[dict[str, str]]) -> str:
+        response = self._create_completion(message, history)
+        return response.choices[0].message.content or "I could not generate a response."
+
+    def _create_completion(
+        self, message: str, history: list[dict[str, str]], stream: bool = False
+    ) -> Any:
         if self._openai_client is None:
             raise RuntimeError("OpenAI client is not initialized")
 
@@ -116,14 +143,13 @@ class LLMService:
 
         messages.append({"role": "user", "content": message})
 
-        response = self._openai_client.chat.completions.create(
+        return self._openai_client.chat.completions.create(
             model=self.model_name,
             messages=messages,
             temperature=0.7,
-            max_tokens=300,
+            max_tokens=settings.MAX_OUTPUT_TOKENS,
+            stream=stream,
         )
-
-        return response.choices[0].message.content or "I could not generate a response."
 
     @staticmethod
     def _build_prompt(message: str, history: list[dict[str, str]]) -> str:
@@ -140,3 +166,20 @@ class LLMService:
         turns.append(f"User: {message}")
         turns.append("Assistant:")
         return "\n".join(turns)
+
+
+def friendly_error(exc: Exception) -> str:
+    """Describe a provider failure without exposing internals to the browser."""
+    import openai
+
+    if isinstance(exc, openai.APITimeoutError):
+        return "The model took too long to answer. Please try again."
+    if isinstance(exc, openai.APIConnectionError):
+        return "Couldn't reach the model. Check that it is running and its address is correct."
+    if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+        return "The model provider rejected the API key. Check the key in your .env file."
+    if isinstance(exc, openai.NotFoundError):
+        return "The configured model wasn't found. Check the model name in your .env file."
+    if isinstance(exc, openai.RateLimitError):
+        return "The model is busy or your usage limit was reached. Wait a moment and try again."
+    return "Something went wrong while generating a reply. Please try again."
